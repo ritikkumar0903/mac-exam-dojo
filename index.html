@@ -4141,18 +4141,57 @@ function renderMCQ(){
 }
 
 /* ─── Case ─── */
+/* ─── Case ─── */
+/* Single delegated click handler — survives re-renders, fixes MCQ click */
+/* ─── Case context (module-level so onclick can reach it) ─── */
+let _caseCtx=null;
+
+function caseOptClick(i,j){
+  if(!_caseCtx)return;
+  const{c,state,goldCtx,studentCtx}=_caseCtx;
+  if(state[i].answered)return;
+  const p=c.parts[i];
+  if(!p||!p.options||!p.options[j])return;
+  const ok=!!p.options[j].correct;
+  state[i]={answered:true,ok,studentVal:p.options[j].t};
+  Store.logAttempt(c.topic,ok);
+  renderCaseParts(c,state,goldCtx,studentCtx);
+}
+
+function caseNumSubmit(i){
+  if(!_caseCtx)return;
+  const{c,state,goldCtx,studentCtx}=_caseCtx;
+  if(state[i].answered)return;
+  const p=c.parts[i];
+  if(!p)return;
+  const inp=$(`#cp-${i} .cp-input`);
+  const val=parseFloat(inp?inp.value:'');
+  if(isNaN(val)){toast('Enter a number');return;}
+  const solveCtx=Object.assign({},studentCtx);
+  const gold=typeof p.gold==='number'?p.gold:(p.solve?p.solve(goldCtx):0);
+  const consistent=p.solve?p.solve(solveCtx):gold;
+  const tol=p.tol||0.5;
+  const ok=Math.abs(val-gold)<=tol||Math.abs(val-consistent)<=tol;
+  state[i]={answered:true,ok,studentVal:val};
+  if(p.key)studentCtx[p.key]=val;
+  Store.logAttempt(c.topic,ok);
+  if(!ok)Store.addMistake({key:'case_'+c.id+'_'+p.id,topic:c.topic,q:p.q,studentAns:val,gold,steps:p.steps?p.steps(goldCtx):[]});
+  renderCaseParts(c,state,goldCtx,studentCtx);
+}
+
 function mountCase(caseId){
   const c=CASES.find(x=>x.id===caseId);
-  if(!c){$('#case-parts').innerHTML='<p class="muted">Case not found.</p>';return;}
+  const area=$('#case-parts');
+  if(!c){if(area)area.innerHTML='<p class="muted">Case not found.</p>';return;}
   const goldCtx={};
   c.parts.forEach(p=>{if(p.kind==='numeric'&&p.key)goldCtx[p.key]=p.gold;});
   const studentCtx=Object.assign({},goldCtx);
-  let totalPts=0,earnedPts=0;
   const state=c.parts.map(()=>({answered:false,ok:false,studentVal:null}));
-  renderCaseParts(c,state,goldCtx,studentCtx,0,()=>{},{totalPts,earnedPts});
+  _caseCtx={c,state,goldCtx,studentCtx};
+  renderCaseParts(c,state,goldCtx,studentCtx);
 }
 
-function renderCaseParts(c,state,goldCtx,studentCtx,startFrom){
+function renderCaseParts(c,state,goldCtx,studentCtx){
   const area=$('#case-parts');
   if(!area)return;
   area.innerHTML=c.parts.map((p,i)=>{
@@ -4163,48 +4202,16 @@ function renderCaseParts(c,state,goldCtx,studentCtx,startFrom){
     <span class="muted small">${p.points}pt${p.points>1?'s':''} · ${p.kind==='mcq'?'MCQ':'Numeric'}</span>
   </div>
   <p style="margin:8px 0">${esc(p.q)}</p>
-  ${done?renderCasePartResult(p,state[i]):renderCasePartInput(p,i)}
+  ${done?renderCasePartResult(p,state[i],goldCtx):renderCasePartInput(p,i)}
 </div>`;
   }).join('')+'<div id="case-score-bar" style="margin-top:8px"></div>';
-
-  c.parts.forEach((p,i)=>{
-    if(state[i].answered)return;
-    if(p.kind==='numeric'){
-      const submitBtn=$(`#cp-${i} .cp-submit`);
-      if(submitBtn){
-        submitBtn.addEventListener('click',()=>{
-          const val=parseFloat($(`#cp-${i} .cp-input`)?.value);
-          if(isNaN(val)){toast('Enter a number');return;}
-          const solveCtx=Object.assign({},studentCtx);
-          const gold=typeof p.gold==='number'?p.gold:(p.solve?p.solve(goldCtx):0);
-          const consistent=p.solve?p.solve(solveCtx):gold;
-          const ok=Math.abs(val-gold)<=(p.tol||0.5)||Math.abs(val-consistent)<=(p.tol||0.5);
-          state[i]={answered:true,ok,studentVal:val};
-          if(p.key)studentCtx[p.key]=val;
-          Store.logAttempt(c.topic,ok);
-          if(!ok)Store.addMistake({key:'case_'+c.id+'_'+p.id,topic:c.topic,q:p.q,studentAns:val,gold,steps:p.steps?p.steps(goldCtx):[]});
-          renderCaseParts(c,state,goldCtx,studentCtx,0);
-        });
-      }
-    } else if(p.kind==='mcq'){
-      $$(`#cp-${i} .cp-opt`).forEach((btn,j)=>{
-        btn.addEventListener('click',()=>{
-          const ok=p.options[j].correct;
-          state[i]={answered:true,ok,studentVal:p.options[j].t};
-          Store.logAttempt(c.topic,ok);
-          renderCaseParts(c,state,goldCtx,studentCtx,0);
-        });
-      });
-    }
-  });
-
   const total=c.parts.reduce((s,p)=>s+(p.points||0),0);
   const earned=c.parts.reduce((s,p,i)=>s+(state[i].ok?p.points:0),0);
-  const done=state.every(s=>s.answered);
-  if(done){
+  if(state.every(s=>s.answered)){
+    const pct=Math.round(earned/total*100);
     $('#case-score-bar').innerHTML=`<div class="card" style="text-align:center;padding:20px">
-      <div style="font-size:1.8rem;font-weight:800;color:${earned/total>=0.7?'var(--good)':'var(--warn)'}">${earned}/${total}</div>
-      <div class="muted">Case Score (${Math.round(earned/total*100)}%)</div>
+      <div style="font-size:1.8rem;font-weight:800;color:${pct>=70?'var(--good)':'var(--warn)'}">${earned}/${total}</div>
+      <div class="muted">Case Score (${pct}%)</div>
       <button class="btn primary" style="margin-top:12px" onclick="mountCase('${c.id}')">Retry</button>
     </div>`;
   }
@@ -4215,16 +4222,17 @@ function renderCasePartInput(p,i){
     return`<div class="row">
   <input type="number" step="any" class="ans-input cp-input" placeholder="Your answer" style="flex:1">
   <span class="muted">${esc(p.unit||'')}</span>
-  <button class="btn primary sm cp-submit">Submit</button>
+  <button class="btn primary sm" onclick="caseNumSubmit(${i})">Submit</button>
 </div>`;
-  } else {
-    return`<div id="cp-opts-${i}">${p.options.map((o,j)=>`<button class="opt cp-opt" data-j="${j}">${esc(o.t)}</button>`).join('')}</div>`;
   }
+  return`<div id="cp-opts-${i}">${p.options.map((o,j)=>`<button class="opt cp-opt" onclick="caseOptClick(${i},${j})">${esc(o.t)}</button>`).join('')}</div>`;
 }
 
-function renderCasePartResult(p,st){
+
+function renderCasePartResult(p,st,ctx={}){
   const gold=typeof p.gold==='number'?p.gold:'see solution';
-  const steps=p.steps?p.steps({[p.key]:p.gold}).map(s=>`<tr><td>${esc(s.l)}</td><td>${esc(s.ex)}</td></tr>`).join(''):'';
+  const stepCtx=Object.assign({},ctx,p.key?{[p.key]:p.gold}:{});
+  const steps=p.steps?p.steps(stepCtx).map(s=>`<tr><td>${esc(s.l)}</td><td>${esc(s.ex)}</td></tr>`).join(''):'';
   if(p.kind==='mcq'){
     const correct=p.options.find(o=>o.correct);
     return`<div class="reveal-box ${st.ok?'correct':'wrong'}">
@@ -4506,6 +4514,8 @@ function init(){
   window.renderCard=renderCard;
   window.startDeck=startDeck;
   window.mountCase=mountCase;
+  window.caseOptClick=caseOptClick;
+  window.caseNumSubmit=caseNumSubmit;
   // Route
   route();
 }
